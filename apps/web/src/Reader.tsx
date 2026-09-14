@@ -12,6 +12,7 @@ import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { api, stream } from "./api.js";
+import {ReaderEntry, discussionDeletionMessage} from "./ReaderEntry.js";
 import {PdfReader, isPdfSelector, type PdfMarker, type PdfProgress, type PdfReaderHandle, type PdfSelection, type PdfSelector} from './PdfReader.js';
 import {
   WriterPanel,
@@ -775,6 +776,7 @@ export function Reader({
     [routeInfo, setRouteInfo] = useState(""),
     [drawer, setDrawer] = useState(false),
     [activeEntry, setActiveEntry] = useState<ActiveEntry | null>(null),
+    [deletingEntry, setDeletingEntry] = useState<ActiveEntry | null>(null),
     [editMode, setEditMode] = useState(false),
     [pendingEdits, setPendingEdits] = useState<DocumentEditOperation[]>([]),
     [editHistory, setEditHistory] = useState<EditHistory | null>(null),
@@ -794,6 +796,7 @@ export function Reader({
     pdfReader = useRef<PdfReaderHandle>(null),
     pdfProgress = useRef<PdfProgress | null>(null),
     currentRepresentationId = useRef<string | null>(null),
+    activeEntryRef = useRef<ActiveEntry | null>(null),
     pendingSourceNavigation = useRef<SidebarSource | PdfSelector | null>(null),
     toolbar = useRef<HTMLDivElement>(null),
     questionInput = useRef<HTMLInputElement>(null),
@@ -815,6 +818,7 @@ export function Reader({
     editFinishResolvers = useRef(new Map<string, () => void>());
   const activeRepresentation = doc?.representations?.find(item => item.id === representationId);
   currentRepresentationId.current = representationId;
+  activeEntryRef.current = activeEntry;
   const pdfView = activeRepresentation?.kind === 'pdf';
   const htmlRepresentation = doc?.representations?.find(item => item.kind === 'html');
   const pdfRepresentation = doc?.representations?.find(item => item.kind === 'pdf');
@@ -2838,24 +2842,22 @@ export function Reader({
     await loadArtifacts();
   }
   async function deleteArtifact(artifact: Artifact) {
-    if (
-      !confirm(
-        `Remove “${artifactLabel(artifact)}”? This removes only this artifact; the article, highlights, and discussions remain.`,
-      )
-    )
-      return;
     if (!acquireSubmission()) return;
+    setDeletingEntry({type: "artifact", id: artifact.id});
     setError("");
     try {
+      if (!confirm(`Delete “${artifactLabel(artifact)}”? This removes only this artifact; the article, highlights, and discussions remain.`)) return;
       await api(`/api/artifacts/${artifact.id}`, {
         method: "DELETE",
         body: JSON.stringify({ expectedVersion: artifact.version }),
       });
-      setActiveEntry(null);
+      setArtifacts(current => current.filter(item => item.id !== artifact.id));
+      setActiveEntry(current => current?.type === "artifact" && current.id === artifact.id ? null : current);
       await loadArtifacts();
     } catch (e) {
       setError((e as Error).message);
     } finally {
+      setDeletingEntry(null);
       releaseSubmission();
     }
   }
@@ -2895,16 +2897,55 @@ export function Reader({
     }
   }
   async function deleteHighlight(id: string) {
-    if (!confirm("Remove this highlight?")) return false;
+    if (!acquireSubmission()) return false;
+    setDeletingEntry({type: "highlight", id});
     setError("");
     try {
+      const highlight = highlights.find(item => item.id === id);
+      const label = highlight?.note || highlight?.exact_quote || "Selected PDF region";
+      if (!confirm(`Delete highlight “${label.slice(0, 180)}”? Its note will also be deleted. The article and discussions will remain.`)) return false;
       await api(`/api/highlights/${id}`, { method: "DELETE" });
-      setActiveEntry(null);
+      setHighlights(current => current.filter(item => item.id !== id));
+      if (activeEntryRef.current?.type === "highlight" && activeEntryRef.current.id === id) closeSelectionPanel();
+      setActiveEntry(current => current?.type === "highlight" && current.id === id ? null : current);
       await Promise.all([loadHighlights(), loadArtifacts()]);
       return true;
     } catch (e) {
       setError((e as Error).message);
       return false;
+    } finally {
+      setDeletingEntry(null);
+      releaseSubmission();
+    }
+  }
+  async function deleteThread(thread: Thread) {
+    if (!acquireSubmission()) return;
+    setDeletingEntry({type: "thread", id: thread.id});
+    setError("");
+    try {
+      const preview = await api<{confirmationToken: string; threadCount: number; messageCount: number}>(`/api/threads/${thread.id}/deletion`);
+      if (!confirm(discussionDeletionMessage(threadEntryLabel(thread), preview))) return;
+      const result = await api<{deletedThreadIds: string[]}>(`/api/threads/${thread.id}`, {
+        method: "DELETE",
+        body: JSON.stringify({confirmationToken: preview.confirmationToken}),
+      });
+      const removed = new Set(result.deletedThreadIds);
+      setThreads(current => current.filter(item => !removed.has(item.id)));
+      if (activeEntryRef.current?.type === "thread" && removed.has(activeEntryRef.current.id)) {
+        pendingSourceNavigation.current = null;
+        closeSelectionPanel();
+      }
+      setActiveEntry(current => current?.type === "thread" && removed.has(current.id) ? null : current);
+      setDoc(current => current?.last_thread_id && removed.has(current.last_thread_id) ? {...current, last_thread_id: null} : current);
+      setThreadReplyDrafts(current => Object.fromEntries(Object.entries(current).filter(([id]) => !removed.has(id))));
+      setThreadAnnotationDrafts(current => Object.fromEntries(Object.entries(current).filter(([id]) => !removed.has(id))));
+      replyRetries.current = new Map([...replyRetries.current].filter(([id]) => !removed.has(id)));
+      await Promise.all([loadThreads(), loadArtifacts()]);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setDeletingEntry(null);
+      releaseSubmission();
     }
   }
   function resizeSidebar(event: React.PointerEvent<HTMLDivElement>) {
@@ -3336,38 +3377,34 @@ export function Reader({
               <h3>Artifacts</h3>
               {artifacts.length === 0 && <small>None yet</small>}
               {artifacts.map((artifact) => (
-                <button
+                <ReaderEntry
                   key={artifact.id}
-                  className={
-                    activeEntry?.type === "artifact" &&
-                    activeEntry.id === artifact.id
-                      ? "active"
-                      : ""
-                  }
-                  onClick={() => activateArtifact(artifact)}
-                >
-                  <span>{artifactLabel(artifact)}{doc.representations && <small className="pdf-source-note">{artifact.representation_id && !artifact.representation_id.startsWith('html-') ? 'PDF' : 'HTML'}</small>}</span>
-                  {artifact.promoted && <i>Pinned</i>}
-                </button>
+                  kind="artifact"
+                  label={artifactLabel(artifact)}
+                  active={activeEntry?.type === "artifact" && activeEntry.id === artifact.id}
+                  busy={Boolean(running || deletingEntry)}
+                  sourceLabel={doc.representations ? artifact.representation_id && !artifact.representation_id.startsWith('html-') ? 'PDF' : 'HTML' : undefined}
+                  detail={artifact.promoted ? "Pinned" : undefined}
+                  onOpen={() => activateArtifact(artifact)}
+                  onDelete={() => void deleteArtifact(artifact)}
+                />
               ))}
             </section>
             <section>
               <h3>Highlights</h3>
               {highlights.length === 0 && <small>None yet</small>}
               {highlights.map((highlight) => (
-                <button
+                <ReaderEntry
                   key={highlight.id}
-                  className={
-                    activeEntry?.type === "highlight" &&
-                    activeEntry.id === highlight.id
-                      ? "active"
-                      : ""
-                  }
-                  onClick={() => activateHighlight(highlight)}
-                >
-                  <span>{highlight.note || highlight.exact_quote || 'Selected PDF region'}{doc.representations && <small className="pdf-source-note">{sourceRepresentationLabel(highlight)}</small>}</span>
-                  <i>{highlight.kind}</i>
-                </button>
+                  kind="highlight"
+                  label={highlight.note || highlight.exact_quote || 'Selected PDF region'}
+                  active={activeEntry?.type === "highlight" && activeEntry.id === highlight.id}
+                  busy={Boolean(running || deletingEntry)}
+                  sourceLabel={doc.representations ? sourceRepresentationLabel(highlight) : undefined}
+                  detail={highlight.kind}
+                  onOpen={() => activateHighlight(highlight)}
+                  onDelete={() => void deleteHighlight(highlight.id)}
+                />
               ))}
             </section>
             <section>
@@ -3391,19 +3428,17 @@ export function Reader({
                     ].includes(thread.action ?? ""),
                 )
                 .map((thread) => (
-                  <button
+                  <ReaderEntry
                     key={thread.id}
-                    className={
-                      activeEntry?.type === "thread" &&
-                      activeEntry.id === thread.id
-                        ? "active"
-                        : ""
-                    }
-                    onClick={() => activateThread(thread)}
-                  >
-                    <span>{threadEntryLabel(thread)}{doc.representations && thread.anchor_id && <small className="pdf-source-note">{sourceRepresentationLabel(thread)}</small>}</span>
-                    {thread.action && <i>{thread.action}</i>}
-                  </button>
+                    kind="discussion"
+                    label={threadEntryLabel(thread)}
+                    active={activeEntry?.type === "thread" && activeEntry.id === thread.id}
+                    busy={Boolean(running || deletingEntry)}
+                    sourceLabel={doc.representations && thread.anchor_id ? sourceRepresentationLabel(thread) : undefined}
+                    detail={thread.action}
+                    onOpen={() => activateThread(thread)}
+                    onDelete={() => void deleteThread(thread)}
+                  />
                 ))}
             </section>
           </nav>
@@ -3412,7 +3447,7 @@ export function Reader({
             {activeArtifact && (
               <ArtifactCard
                 artifact={activeArtifact}
-                busy={Boolean(running)}
+                busy={Boolean(running || deletingEntry)}
                 models={models}
                 reviewModel={reviewModelOverrides[activeArtifact.id] ?? ""}
                 onReviewModelChange={(value) =>
@@ -3464,6 +3499,7 @@ export function Reader({
             {activeHighlight && (
               <HighlightCard
                 highlight={activeHighlight}
+                busy={Boolean(running || deletingEntry)}
                 onAnchor={() => activateHighlight(activeHighlight)}
                 onSave={updateHighlight}
                 onDelete={deleteHighlight}
@@ -3477,7 +3513,8 @@ export function Reader({
                 key={activeThread.id}
                 thread={activeThread}
                 running={running === activeThread.id}
-                busy={Boolean(running)}
+                busy={Boolean(running || deletingEntry)}
+                onDelete={() => void deleteThread(activeThread)}
                 writerAvailable={!pdfView}
                 onSourceCitation={citation => revealPdfCitation(citation.selector)}
                 onAnchor={() => activateThread(activeThread)}
@@ -4093,12 +4130,14 @@ function freshnessReason(reason: string): string {
 
 export function HighlightCard({
   highlight,
+  busy = false,
   onAnchor,
   onSave,
   onDelete,
   onAddToWriter,
 }: {
   highlight: Highlight;
+  busy?: boolean;
   onAnchor: () => void;
   onSave: (
     id: string,
@@ -4159,20 +4198,20 @@ export function HighlightCard({
       </small>
       <footer>
         {onAddToWriter && (
-          <button disabled={saving || dirty} onClick={onAddToWriter}>
+          <button disabled={busy || saving || dirty} onClick={onAddToWriter}>
             {dirty ? "Save before adding" : "Add to Writer"}
           </button>
         )}
         <button
           className="danger-link"
-          disabled={saving}
+          disabled={busy || saving}
           onClick={() => void onDelete(highlight.id)}
         >
           Remove
         </button>
         <button
           className="primary"
-          disabled={saving || invalid || !dirty}
+          disabled={busy || saving || invalid || !dirty}
           onClick={async () => {
             setSaving(true);
             await onSave(highlight.id, kind, note.trim() || null);
@@ -4292,6 +4331,7 @@ export function ThreadCard({
   onCopy,
   writerAvailable = true,
   onSourceCitation,
+  onDelete,
 }: {
   thread: Thread;
   running: boolean;
@@ -4325,6 +4365,7 @@ export function ThreadCard({
   onAddMessageToWriter: (messageId: string) => void;
   writerAvailable?: boolean;
   onSourceCitation?: (citation: SourceCitation) => void;
+  onDelete?: () => void;
   onCopy: (text: string) => Promise<void>;
 }) {
   const [annotationBusy, setAnnotationBusy] = useState(false);
@@ -4335,6 +4376,7 @@ export function ThreadCard({
   const annotationDirty = annotationDraft.trim() !== savedAnnotation;
   return (
     <article id={`thread-${thread.id}`} tabIndex={-1} className="thread-card">
+      {onDelete && <div className="entry-detail-actions"><button type="button" className="danger-link" disabled={busy || running || annotationBusy || replySending} onClick={onDelete}>Delete discussion</button></div>}
       <button className="quote" onClick={onAnchor}>
         {thread.exact_quote || thread.title || "Follow-up"}
       </button>

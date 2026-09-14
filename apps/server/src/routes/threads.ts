@@ -3,6 +3,7 @@ import { nanoid } from 'nanoid';
 import { z } from 'zod';
 import { db, now, row, rows } from '../db/index.js';
 import { ensureHtmlRepresentation, presentAnchoredItem, representation } from '../pdf/repository.js';
+import { deleteDiscussionEntry, previewDiscussionDeletion } from '../discussions/deletion.js';
 
 const optionalId=z.preprocess(value=>typeof value==='string'&&!value.trim()?undefined:value,z.string().trim().min(1).optional());
 const annotationText=z.string().max(1000).refine(
@@ -11,6 +12,12 @@ const annotationText=z.string().max(1000).refine(
 );
 
 export function registerThreadRoutes(app: FastifyInstance): void {
+  app.get('/api/threads/:id/deletion',async request=>previewDiscussionDeletion((request.params as{id:string}).id));
+  app.delete('/api/threads/:id',async(request,reply)=>{
+    const parsed=z.object({confirmationToken:z.string().regex(/^[a-f0-9]{64}$/)}).strict().safeParse(request.body);
+    if(!parsed.success)return reply.code(400).send({error:'A current deletion confirmation is required'});
+    return deleteDiscussionEntry((request.params as{id:string}).id,parsed.data.confirmationToken);
+  });
   app.get('/api/documents/:id/threads', async request => rows<any>(`SELECT t.*,COALESCE(t.representation_id,a.representation_id) representation_id,a.selector_json,a.block_id,a.exact_quote,a.prefix_text,a.suffix_text,a.status,a.block_type,a.start_offset-b.start_offset local_start_offset,a.end_offset-b.start_offset local_end_offset,
     (SELECT r.action FROM model_runs r WHERE r.thread_id=t.id ORDER BY r.created_at LIMIT 1) action,
     (SELECT json_group_array(json_object('id',m.id,'role',m.role,'content',m.content,'parentMessageId',m.parent_message_id,'createdAt',m.created_at,'modelRunId',m.model_run_id)) FROM messages m WHERE m.thread_id=t.id ORDER BY m.created_at) messages

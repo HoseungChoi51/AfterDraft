@@ -22,6 +22,15 @@ The coexisting PDF feature, source guarantees, and rollout gates are in the
 [PDF reader development plan](docs/pdf-reader-plan.md). Earlier importer changes
 are recorded in the [v0.5.0 release notes](docs/releases/v0.5.0.md).
 
+## Removing reader entries
+
+Open **Entries** and choose **Delete** beside a highlight, artifact, or discussion.
+Deletion always asks for confirmation. A discussion deletion includes its nested
+follow-ups, messages, and notes; the confirmation shows the affected counts.
+The original article, separate highlights/artifacts, other discussions, and
+content already copied to Document Writer are kept. Active AI work must finish
+or be cancelled before its discussion can be deleted. There is no in-app undo.
+
 ## Product direction
 
 - Import self-contained HTML or HTML-plus-assets ZIP bundles.

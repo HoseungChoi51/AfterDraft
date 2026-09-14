@@ -50,6 +50,14 @@
 @media(max-width:900px){.reader-shell.drawer-open .reader-grid{display:block}.margin{width:min(96vw,720px);grid-template-columns:170px minmax(0,1fr)}}
 @media(max-width:560px){.margin{grid-template-columns:130px minmax(0,1fr)}.entry-pane{padding:.7rem .35rem}.live-pane{padding:.7rem .7rem 6rem}.entry-pane button{padding:.6rem .35rem}}
 
+.entry-pane .reader-entry-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:stretch;border-bottom:1px solid #e2ded3}
+.entry-pane .reader-entry-row.active{background:#e5e9df}
+.entry-pane .reader-entry-open{min-width:0;border-bottom:0}
+.entry-pane .reader-entry-delete{display:block;width:auto;align-self:center;min-height:36px;padding:.4rem .25rem;margin-right:.1rem;border:0;background:transparent;color:#923f32;font-size:.65rem;white-space:nowrap}
+.entry-pane .reader-entry-delete:hover{background:#f4ded9;border:0}
+.entry-pane .reader-entry-delete:disabled{opacity:.45;cursor:default}
+.entry-detail-actions{display:flex;justify-content:flex-end;margin:-.35rem -.35rem .4rem}
+
 /* Restricted document editing. */
 .edit-session-bar{height:52px;display:flex;align-items:center;justify-content:flex-end;gap:.55rem;padding:.45rem 1.2rem;background:#343b34;color:#f7f4eb;border-bottom:1px solid #20251f;position:relative;z-index:6}.edit-session-bar span{margin-right:auto;font-size:.78rem}.edit-session-bar .quiet{color:#fff}.edit-session-bar .primary{padding:.6rem .9rem}.reader-shell.editing .reader-grid{height:calc(100vh - 116px)}
 .edit-context-menu{position:fixed;z-index:45;width:240px;display:grid;padding:.35rem;background:#282d28;color:#fff;border:1px solid #4e564e;border-radius:5px;box-shadow:0 12px 34px #0006}.edit-context-menu small{display:block;overflow:hidden;padding:.45rem .55rem;color:#c8cec6;white-space:nowrap;text-overflow:ellipsis;border-bottom:1px solid #484e47}.edit-context-menu button{padding:.58rem .55rem;background:transparent;color:#fff;text-align:left}.edit-context-menu button:hover,.edit-context-menu button:focus{background:#ffffff17}.edit-menu-field{display:grid;grid-template-columns:1fr auto;align-items:center;gap:.6rem;padding:.45rem .55rem;color:#c8cec6;font-size:.7rem;border-bottom:1px solid #484e47}.edit-menu-field select{margin:0;padding:.25rem .35rem;background:#fff;color:#20251f}
