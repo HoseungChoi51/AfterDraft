@@ -770,6 +770,7 @@ export function Reader({
     [highlightKind, setHighlightKind] =
       useState<HighlightKind>("important"),
     [highlightNote, setHighlightNote] = useState(""),
+    [highlightSaving, setHighlightSaving] = useState(false),
     [askRetry, setAskRetry] = useState<AskRetry | null>(null),
     [running, setRunning] = useState<string | null>(null),
     [activeRunReady, setActiveRunReady] = useState(false),
@@ -792,6 +793,8 @@ export function Reader({
       return clampSidebar(Number.isFinite(stored) && stored ? stored : 640);
     });
   const paper = useRef<HTMLElement>(null),
+    entriesPanel = useRef<HTMLElement>(null),
+    entriesToggle = useRef<HTMLButtonElement>(null),
     iframe = useRef<HTMLIFrameElement>(null),
     pdfReader = useRef<PdfReaderHandle>(null),
     pdfProgress = useRef<PdfProgress | null>(null),
@@ -988,6 +991,17 @@ export function Reader({
       if (event.data.type === "open-external-link") {
         if (!openReaderExternalLink(event.data.href))
           setError("The article tried to open an unsupported link.");
+        return;
+      }
+      if (event.data.type === "reader-interaction") {
+        setDrawer(false);
+        return;
+      }
+      if (event.data.type === "reader-escape") {
+        if (entriesPanel.current && !entriesPanel.current.inert) {
+          setDrawer(false);
+          entriesToggle.current?.focus({preventScroll: true});
+        }
         return;
       }
       if (event.data.type === "move-cancelled") {
@@ -1225,6 +1239,42 @@ export function Reader({
   useEffect(() => {
     localStorage.setItem("profread-sidebar-width", String(sidebarWidth));
   }, [sidebarWidth]);
+  useEffect(() => {
+    if (!drawer) return;
+    // Start keyboard navigation inside the non-modal overlay, rather than in
+    // the document toolbar that would immediately dismiss it on the next Tab.
+    const focusFrame = requestAnimationFrame(() => {
+      const panel = entriesPanel.current;
+      if (panel && !panel.contains(document.activeElement)) panel.focus({preventScroll: true});
+    });
+    const dismissOutside = (event: Event) => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (entriesPanel.current?.contains(target) || entriesToggle.current?.contains(target)) return;
+      // Resizing and dialogs belong to the panel interaction, even when they
+      // sit outside its DOM subtree. Do not discard drafts or steal focus.
+      if (target instanceof Element && target.closest('.reader-divider,.modal-backdrop')) return;
+      setDrawer(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      if (event.target instanceof Element && event.target.closest('.modal-backdrop')) return;
+      event.preventDefault();
+      setDrawer(false);
+      entriesToggle.current?.focus({preventScroll: true});
+    };
+    document.addEventListener('pointerdown', dismissOutside, true);
+    document.addEventListener('focusin', dismissOutside);
+    document.addEventListener('wheel', dismissOutside, {passive: true});
+    document.addEventListener('keydown', escape);
+    return () => {
+      cancelAnimationFrame(focusFrame);
+      document.removeEventListener('pointerdown', dismissOutside, true);
+      document.removeEventListener('focusin', dismissOutside);
+      document.removeEventListener('wheel', dismissOutside);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [drawer]);
   useEffect(() => {
     const fit = () => setSidebarWidth((current) => clampSidebar(current));
     const dismiss = (event: PointerEvent) => {
@@ -1509,13 +1559,14 @@ export function Reader({
   }
   async function createHighlight() {
     if (!selection || (!selection.exact && !selection.pdfSelector) || !doc || running) return;
-    const note = highlightNote.trim();
+    const note = highlightKind === "comment" ? highlightNote.trim() : "";
     if (highlightKind === "comment" && !note) {
       setError("Add a comment before saving this highlight");
       highlightNoteInput.current?.focus();
       return;
     }
     if (!acquireSubmission()) return;
+    setHighlightSaving(true);
     setError("");
     try {
       const anchor = await createAnchor();
@@ -1528,12 +1579,15 @@ export function Reader({
         }),
       });
       await Promise.all([loadHighlights(), loadArtifacts()]);
-      setDrawer(true);
-      setActiveEntry({ type: "highlight", id: highlight.id });
+      if (highlightKind !== "important") {
+        setDrawer(true);
+        setActiveEntry({ type: "highlight", id: highlight.id });
+      }
       closeSelectionPanel();
     } catch (e) {
       setError((e as Error).message);
     } finally {
+      setHighlightSaving(false);
       releaseSubmission();
     }
   }
@@ -3035,8 +3089,10 @@ export function Reader({
           </button>}
           <button
             className="quiet"
+            ref={entriesToggle}
             onClick={() => setDrawer(!drawer)}
             aria-expanded={drawer}
+            aria-controls="reader-entries-panel"
           >
             Entries{" "}
             <b>
@@ -3275,6 +3331,7 @@ export function Reader({
                 ref={highlightKindSelect}
                 aria-label="Highlight kind"
                 value={highlightKind}
+                disabled={highlightSaving}
                 onChange={(event) =>
                   setHighlightKind(event.target.value as HighlightKind)
                 }
@@ -3290,6 +3347,7 @@ export function Reader({
                   placeholder="Add your comment…"
                   maxLength={2000}
                   value={highlightNote}
+                  disabled={highlightSaving}
                   onChange={(event) => setHighlightNote(event.target.value)}
                   onKeyDown={(event) => {
                     if (
@@ -3310,12 +3368,12 @@ export function Reader({
               <button
                 className="primary"
                 disabled={
-                  Boolean(running) ||
+                  Boolean(running) || highlightSaving ||
                   (highlightKind === "comment" && !highlightNote.trim())
                 }
                 onClick={() => void createHighlight()}
               >
-                Add highlight
+                {highlightSaving ? "Saving highlight…" : "Add highlight"}
               </button>
               <button className="quiet" onClick={closeSelectionPanel}>
                 Close
@@ -3326,7 +3384,7 @@ export function Reader({
         <div
           className="reader-divider"
           role="separator"
-          aria-label="Resize article and sidebar"
+          aria-label="Resize Entries panel"
           aria-orientation="vertical"
           aria-valuemin={SIDEBAR_MIN}
           aria-valuemax={sidebarLimit()}
@@ -3352,13 +3410,18 @@ export function Reader({
           }}
         />
         <aside
+          ref={entriesPanel}
+          id="reader-entries-panel"
+          tabIndex={-1}
+          inert={!drawer}
+          aria-hidden={!drawer}
           className={`margin${activeWriter ? " writer-active" : ""}`}
           aria-label={
             activeWriter ? "Document Writer workspace" : "Discussion margin"
           }
         >
           <nav className="entry-pane" aria-label="Reader entries">
-            <h2>Entries</h2>
+            <div className="entries-panel-heading"><h2>Entries</h2><button type="button" className="quiet" aria-label="Close Entries" onClick={() => {setDrawer(false); entriesToggle.current?.focus({preventScroll: true});}}>×</button></div>
             {!pdfView && <button
               className={
                 activeEntry?.type === "writer" ? "active writer-entry" : "writer-entry"

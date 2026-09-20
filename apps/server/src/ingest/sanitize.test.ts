@@ -1,6 +1,41 @@
 import { describe,expect,it } from 'vitest';
 import * as cheerio from 'cheerio';
 import { BRIDGE,MOVE_READER_CSS,READER_CSS,canonicalTextNodePlan,canonicalizeBlockText,looseAcademicCaptionKind,normalizeAssetPath,sanitizeDocument,sanitizeStylesheet,sanitizeSvgAsset,textFragmentsForOffsets } from './sanitize.js';
+
+function readerInteractionHarness(state:{objectLightbox?:boolean;moveSource?:boolean;editing?:boolean}={}){
+  type InputEvent={key?:string;defaultPrevented?:boolean;isComposing?:boolean};
+  const listeners=new Map<string,{listener:(event:InputEvent)=>void;options?:{passive?:boolean}}>(),sent:string[]=[];
+  const document={addEventListener(type:string,listener:(event:InputEvent)=>void,options?:{passive?:boolean}){listeners.set(type,{listener,...(options?{options}:{})});}};
+  // Execute the actual notification listeners without needing an iframe DOM.
+  const source=BRIDGE.split('\n').filter(line=>line.includes("send('reader-interaction')")||line.includes("send('reader-escape')")).join('\n');
+  new Function('document','send','objectLightbox','moveSource','editing',source)(document,(type:string)=>sent.push(type),state.objectLightbox??null,state.moveSource??null,state.editing??null);
+  return{listeners,sent};
+}
+
+describe('reader interaction bridge',()=>{
+  it('notifies pointer/wheel input passively, never programmatic scrolling, layout or focus',()=>{
+    const {listeners,sent}=readerInteractionHarness();
+    expect([...listeners.keys()]).toEqual(['pointerdown','wheel','keydown']);
+    for(const type of ['pointerdown','wheel']){
+      expect(listeners.get(type)?.options).toEqual({passive:true});listeners.get(type)!.listener({});
+    }
+    expect(sent).toEqual(['reader-interaction','reader-interaction']);
+    for(const type of ['scroll','layout','focus','focusin','resize'])expect(listeners.has(type)).toBe(false);
+  });
+  it('forwards an unhandled Escape while leaving unrelated keys, composition and consumed events alone',()=>{
+    const {listeners,sent}=readerInteractionHarness(),key= listeners.get('keydown')!.listener;
+    key({key:'PageDown'});key({key:'Escape',isComposing:true});key({key:'Escape',defaultPrevented:true});expect(sent).toEqual([]);
+    key({key:'Escape'});expect(sent).toEqual(['reader-escape']);
+  });
+  it.each(['objectLightbox','moveSource','editing'] as const)('leaves Escape to the existing %s behavior',state=>{
+    const {listeners,sent}=readerInteractionHarness({[state]:true});listeners.get('keydown')!.listener({key:'Escape'});expect(sent).toEqual([]);
+    expect(BRIDGE.indexOf("send('reader-escape')")).toBeLessThan(BRIDGE.indexOf("if(e.key==='Escape'&&objectLightbox)"));
+    expect(BRIDGE).toContain("if(e.key==='Escape'&&objectLightbox){e.preventDefault();closeObjectLightbox();return}");
+    expect(BRIDGE).toContain("if(e.key==='Escape'&&moveSource){e.preventDefault();clearMoveMode();send('move-cancelled');return}");
+    expect(BRIDGE).toContain("if(editing&&e.key==='Escape'){editing.el.innerHTML=editing.originalHtml;editing.el.blur()}");
+  });
+});
+
 describe('sanitization',()=>{
   it('rejects traversal and external resources',()=>{expect(normalizeAssetPath('', '../secret')).toBeNull();expect(normalizeAssetPath('article','https://evil.test/x')).toBeNull();expect(normalizeAssetPath('article','../img/a.png')).toBe('img/a.png');});
   it('removes active content and assigns blocks',()=>{const result=sanitizeDocument('<html><head><style>@import "https://evil";p{background:url(https://evil)}</style></head><body><script>alert(1)</script><form>x</form><p onclick="x()">Hello world</p><img src="img.png" onerror="x()"></body></html>','index.html',p=>`/asset/${p}`);expect(result.html).not.toContain('onclick');expect(result.html).not.toContain('alert(1)');expect(result.html).not.toContain('https://evil');expect(result.html).toContain('data-block-id');expect(result.canonicalText).toContain('Hello world');});

@@ -22,7 +22,15 @@ The coexisting PDF feature, source guarantees, and rollout gates are in the
 [PDF reader development plan](docs/pdf-reader-plan.md). Earlier importer changes
 are recorded in the [v0.5.0 release notes](docs/releases/v0.5.0.md).
 
-## Removing reader entries
+## Reader entries and highlights
+
+Entries opens as a resizable overlay above the article, without changing the
+HTML or PDF viewer size. Click or scroll back in the article, press Escape, or
+use Close Entries to hide it. Hidden panels keep your unsent drafts.
+
+To mark a passage as Important, choose Highlight → Important → Add highlight.
+No note is required, and saving does not open Entries or its note editor.
+Comment highlights still require a comment.
 
 Open **Entries** and choose **Delete** beside a highlight, artifact, or discussion.
 Deletion always asks for confirmation. A discussion deletion includes its nested
