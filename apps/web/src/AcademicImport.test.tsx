@@ -21,6 +21,7 @@ import {
   normalizeImportFinding,
   normalizeImportDialogPolicy,
   normalizeImportJobs,
+  publishedImportRevision,
   normalizeImportSourceSummary,
   normalizeRepairBatch,
   normalizeReviewIssue,
@@ -82,6 +83,31 @@ describe('academic import navigation and input policy',()=>{
 });
 
 describe('academic import job presentation',()=>{
+  it('only refreshes the library for committed publications, not progress or review readiness',()=>{
+    const jobs=normalizeImportJobs(['queued','converting','review-ready','awaiting-selection','failed','cancelled'].map(stage=>({id:stage,stage,progress:100,document_id:'existing-document'})));
+    expect(publishedImportRevision(jobs)).toBe('');
+    expect(publishedImportRevision(normalizeImportJobs([{id:'incomplete',status:'published'}]))).toBe('');
+  });
+
+  it('notices a publication even when its first observed state is already published',()=>{
+    const jobs=normalizeImportJobs([{id:'fast-pdf',status:'published',document_id:'paper',updated_at:'now'}]);
+    expect(publishedImportRevision(jobs)).not.toBe('');
+    expect(publishedImportRevision(jobs)).not.toBe(publishedImportRevision([]));
+  });
+
+  it('keeps the publication revision stable across list ordering and unrelated progress polls',()=>{
+    const jobs=normalizeImportJobs([{id:'pdf',stage:'published',document_id:'paper',updated_at:'then'},{id:'html',stage:'published',document_id:'other'},{id:'pending',stage:'converting'}]);
+    expect(publishedImportRevision([...jobs].reverse())).toBe(publishedImportRevision(jobs));
+    expect(publishedImportRevision(jobs.map(job=>({...job,progress:100,message:'Changed progress',...(job.id==='pending'?{updatedAt:'later'}:{})})))).toBe(publishedImportRevision(jobs));
+  });
+
+  it('refreshes an existing document for a new import or updated publication',()=>{
+    const original=normalizeImportJobs([{id:'first',stage:'published',document_id:'same-paper',updated_at:'before'}]);
+    const reimport=normalizeImportJobs([{id:'second',stage:'published',document_id:'same-paper',updated_at:'before'}]);
+    expect(publishedImportRevision(reimport)).not.toBe(publishedImportRevision(original));
+    expect(publishedImportRevision(original.map(job=>({...job,updatedAt:'after'})))).not.toBe(publishedImportRevision(original));
+  });
+
   it('normalizes snake-case persisted jobs and wrapped list responses',()=>{
     expect(normalizeImportJobs({jobs:[{
       id:'job-1',source_name:'Draft.docx',status:'ai_review',progress:63,

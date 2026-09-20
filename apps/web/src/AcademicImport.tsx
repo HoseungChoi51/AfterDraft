@@ -56,6 +56,9 @@ export type ImportSourceSummary={label:string;detail:string;origin:string|null};
 
 const terminalStages=new Set(['awaiting-selection','review-ready','published','failed','cancelled']);
 export function isImportJobTerminal(stage:string):boolean{return terminalStages.has(stage)}
+// Stable across progress polls and list ordering; also catches jobs that publish
+// before the tray first observes them (including an existing-document reimport).
+export function publishedImportRevision(jobs:ImportJobSummary[]):string{return jobs.filter(job=>job.stage==='published'&&job.documentId).map(job=>JSON.stringify([job.id,job.documentId,job.updatedAt])).sort().join('\n')}
 export function clampImportCallLimit(value:number):number{return Math.min(40,Math.max(1,Math.round(Number.isFinite(value)?value:30)))}
 export function normalizeImportDialogPolicy(value:unknown){const raw=asRecord(value),item=asRecord(raw.values??raw);return{enabled:item.enabled===undefined?true:Boolean(item.enabled),maxCalls:clampImportCallLimit(numeric(item.maxCalls??item.max_calls,30)),sourceReference:item.sourceReference===undefined&&item.source_reference===undefined?true:Boolean(item.sourceReference??item.source_reference),autoApply:false}}
 export function importJobStageLabel(stage:string):string{return({queued:'Queued',preflight:'Inspecting source','article-inspection':'Inspecting magazine pages','awaiting-selection':'Choose article pages',fetching:'Fetching publication',extracting:'Extracting paper structure',converting:'Converting',normalizing:'Building reading view',validating:'Checking conversion','ai-review':'AI/VLM review','review-ready':'Ready for review',publishing:'Publishing',published:'Published',failed:'Needs attention',cancelled:'Cancelled'} as Record<string,string>)[stage]??stage.replace(/[-_]/g,' ')}
@@ -159,11 +162,25 @@ export function AcademicImportDialog({onClose,onCreated}:{onClose:()=>void;onCre
   </form></div>
 }
 
-export function ImportJobTray({refreshToken=0,onReview,onOpenDocument}:{refreshToken?:number;onReview:(jobId:string)=>void;onOpenDocument:(documentId:string)=>void}){
+export function ImportJobTray({refreshToken=0,onReview,onOpenDocument,onPublished}:{refreshToken?:number;onReview:(jobId:string)=>void;onOpenDocument:(documentId:string)=>void;onPublished?:()=>void|Promise<void>}){
   const[jobs,setJobs]=useState<ImportJobSummary[]>([]),[error,setError]=useState(''),[busyId,setBusyId]=useState('');
-  const load=useCallback(async(signal?:AbortSignal)=>{try{setJobs(await listJobs(signal));setError('')}catch(reason){if((reason as Error).name!=='AbortError')setError((reason as Error).message)}},[]);
-  useEffect(()=>{const controller=new AbortController();void load(controller.signal);return()=>controller.abort()},[load,refreshToken]);
-  useEffect(()=>{if(!jobs.some(job=>!isImportJobTerminal(job.stage)))return;const tick=()=>{if(document.visibilityState==='visible')void load()};const timer=setInterval(tick,2500);document.addEventListener('visibilitychange',tick);return()=>{clearInterval(timer);document.removeEventListener('visibilitychange',tick)}},[jobs,load]);
+  const requestSequence=useRef(0),publishedRevision=publishedImportRevision(jobs);
+  const load=useCallback(async(signal?:AbortSignal)=>{const sequence=++requestSequence.current;try{const nextJobs=await listJobs(signal);if(signal?.aborted||sequence!==requestSequence.current)return;setJobs(nextJobs);setError('')}catch(reason){if(!signal?.aborted&&sequence===requestSequence.current&&(reason as Error).name!=='AbortError')setError((reason as Error).message)}},[]);
+  useEffect(()=>{const controller=new AbortController();void load(controller.signal);return()=>{controller.abort();requestSequence.current++}},[load,refreshToken]);
+  useEffect(()=>{const tick=()=>{if(document.visibilityState==='visible')void load()};const timer=jobs.some(job=>!isImportJobTerminal(job.stage))?setInterval(tick,2500):undefined;document.addEventListener('visibilitychange',tick);return()=>{clearInterval(timer);document.removeEventListener('visibilitychange',tick)}},[jobs,load]);
+  useEffect(()=>{
+    if(!publishedRevision||!onPublished)return;
+    let cancelled=false,timer:ReturnType<typeof setTimeout>|undefined;
+    async function refreshLibrary(){
+      try{await onPublished!()}catch{
+        // Publication is durable even if the library request briefly fails.
+        // Keep retrying this revision without waiting for another active job.
+        if(!cancelled)timer=setTimeout(()=>void refreshLibrary(),2500);
+      }
+    }
+    void refreshLibrary();
+    return()=>{cancelled=true;clearTimeout(timer)};
+  },[publishedRevision,onPublished]);
   async function action(job:ImportJobSummary,name:'retry'|'cancel'){setBusyId(job.id);setError('');try{await api(`/api/import-jobs/${job.id}/${name}`,{method:'POST',body:JSON.stringify({})});await load()}catch(reason){setError((reason as Error).message)}finally{setBusyId('')}}
   if(!jobs.length&&!error)return null;
   const active=jobs.filter(job=>!['published','cancelled'].includes(job.stage)),published=jobs.filter(job=>job.stage==='published').slice(0,3),visible=active.length?active:published;
